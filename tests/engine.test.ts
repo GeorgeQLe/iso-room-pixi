@@ -1,3 +1,4 @@
+import type { GridPoint, LayoutDocument } from "iso-room-schema";
 import { describe, expect, it } from "vitest";
 import { AnimatedSprite, Assets, Container, Texture } from "pixi.js";
 import { IsoRoomPixiEngine, createEmptyLayout, findPath, gridToScreen, screenToGrid } from "../packages/engine/src/index.js";
@@ -131,4 +132,46 @@ describe("Pixi engine behavior", () => {
     expect(surfaces.world.scale).toMatchObject({ x: 2, y: 2 });
     expect(surfaces.consumerLayer.parent).toBe(surfaces.world);
   });
+
+  it("finds the same routes as an A* that sorts its whole open set", () => {
+    let seed = 7;
+    const random = () => { seed = (Math.imul(seed, 1_103_515_245) + 12_345) >>> 0; return (seed >>> 8) / 2 ** 24; };
+    for (let round = 0; round < 200; round += 1) {
+      const size = 4 + Math.floor(random() * 9);
+      const layout = createEmptyLayout(size, size);
+      layout.navigation = { allowDiagonal: random() < 0.5, preventCornerCutting: random() < 0.5 };
+      layout.floors[0]!.tiles = layout.floors[0]!.tiles.filter(() => random() > 0.25);
+      const pick = () => ({ x: Math.floor(random() * size), y: Math.floor(random() * size) });
+      const start = pick(); const goal = pick();
+      expect(findPath(layout, start, goal)).toEqual(sortedAStar(layout, start, goal));
+    }
+  });
 });
+
+/** Straightforward reference: re-sorts the open set by score, then coordinate key. */
+function sortedAStar(layout: LayoutDocument, start: GridPoint, goal: GridPoint): GridPoint[] {
+  const key = (tile: GridPoint) => `${tile.x},${tile.y}`;
+  const floor = new Map(layout.floors.flatMap((region) => region.tiles).map((tile) => [key(tile), { x: tile.x, y: tile.y }]));
+  if (!floor.has(key(start)) || !floor.has(key(goal))) return [];
+  const offsets = [[1, 0], [0, 1], [-1, 0], [0, -1]];
+  if (layout.navigation.allowDiagonal) offsets.push([1, 1], [-1, 1], [-1, -1], [1, -1]);
+  const score = (id: string) => cost.get(id)! + Math.abs(floor.get(id)!.x - goal.x) + Math.abs(floor.get(id)!.y - goal.y);
+  const cost = new Map([[key(start), 0]]); const came = new Map<string, string>(); const open = [key(start)];
+  while (open.length) {
+    open.sort((a, b) => score(a) - score(b) || a.localeCompare(b));
+    const id = open.shift()!; const tile = floor.get(id)!;
+    if (id === key(goal)) {
+      const route = [tile];
+      for (let previous = came.get(id); previous !== undefined; previous = came.get(previous)) route.unshift(floor.get(previous)!);
+      return route;
+    }
+    for (const [dx = 0, dy = 0] of offsets) {
+      const next = `${tile.x + dx},${tile.y + dy}`;
+      const total = cost.get(id)! + (dx && dy ? Math.SQRT2 : 1);
+      if (!floor.has(next) || total >= (cost.get(next) ?? Infinity)) continue;
+      came.set(next, id); cost.set(next, total);
+      if (!open.includes(next)) open.push(next);
+    }
+  }
+  return [];
+}
