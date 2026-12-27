@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { AnimatedSprite, Assets, Container, Graphics, Texture } from "pixi.js";
-import { IsoRoomPixiEngine, applyCommand, createEmptyLayout, findPath, gridToScreen, screenToGrid } from "../packages/engine/src/index.js";
+import { IsoRoomPixiEngine, PixiRoomRenderer, applyCommand, createEmptyLayout, findPath, gridToScreen, screenToGrid } from "../packages/engine/src/index.js";
 
 describe("Pixi engine behavior", () => {
   it("projects and picks tiles deterministically", () => {
@@ -130,6 +130,32 @@ describe("Pixi engine behavior", () => {
     expect(surfaces.world.position).toMatchObject({ x: 15, y: -4 });
     expect(surfaces.world.scale).toMatchObject({ x: 2, y: 2 });
     expect(surfaces.consumerLayer.parent).toBe(surfaces.world);
+  });
+
+  it("redraws in-place edits when using the renderer directly", () => {
+    const layout = createEmptyLayout(2, 2);
+    const renderer = new PixiRoomRenderer();
+    const { staticLayer } = renderer.getSurfaces();
+    renderer.render(layout);
+    expect(staticLayer.children).toHaveLength(4);
+    layout.floors[0]!.tiles.pop();
+    renderer.render(layout);
+    expect(staticLayer.children).toHaveLength(3);
+    layout.walls.push({ id: "test", roomId: "room.main", tile: { x: 0, y: 0 }, direction: "north" });
+    renderer.rerender(new Set(), []);
+    expect(staticLayer.children.some((child) => child.label === "wall:test")).toBe(true);
+  });
+
+  it("keeps painted tiles independent of the command across edits and undo", () => {
+    const engine = new IsoRoomPixiEngine(createEmptyLayout(2, 2));
+    const tile = { x: 1, y: 1 };
+    engine.execute({ type: "floor.paint", floorId: "floor.main", tiles: [tile] });
+    const painted = engine.exportJSON();
+    engine.execute({ type: "entity.remove", ids: [] });
+    tile.x = 9;
+    expect(engine.exportJSON()).toBe(painted);
+    expect(engine.undo()).toBe(true);
+    expect(engine.exportJSON()).toBe(painted);
   });
 
   it("redraws floors and walls only when they change", () => {

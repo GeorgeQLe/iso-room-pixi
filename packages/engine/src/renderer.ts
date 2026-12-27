@@ -74,7 +74,11 @@ export class PixiRoomRenderer {
   private managedOverlays: Container[] = [];
   private mounted = false;
 
-  constructor(private readonly catalog: PixiSpriteCatalog = new PixiSpriteCatalog()) {
+  /** Opt in to static layer reuse only if floor, wall and opening arrays are immutable. */
+  constructor(
+    private readonly catalog: PixiSpriteCatalog = new PixiSpriteCatalog(),
+    private readonly options: { readonly immutableLayouts?: boolean } = {},
+  ) {
     this.world.addChild(this.staticLayer, this.entityLayer, this.overlayLayer, this.consumerLayer);
     this.app.stage.addChild(this.world);
     this.entityLayer.sortableChildren = true;
@@ -106,7 +110,7 @@ export class PixiRoomRenderer {
       layout.floors, layout.walls, layout.openings, layout.grid.tileWidth, layout.grid.tileHeight,
       this.policy.floors, this.policy.walls,
     ];
-    const staticChanged = staticInputs.some((input, index) => input !== this.staticInputs[index]);
+    const staticChanged = !this.options.immutableLayouts || staticInputs.some((input, index) => input !== this.staticInputs[index]);
     if (staticChanged) { this.removeManaged(this.managedStatic); this.staticInputs = staticInputs; }
     if (staticChanged && this.policy.floors) {
       for (const floor of layout.floors) for (const tile of floor.tiles) {

@@ -30,7 +30,7 @@ export interface CreateEngineOptions extends PixiRendererOptions {
 export class IsoRoomPixiEngine {
   private layout: LayoutDocument;
   private readonly catalog = new PixiSpriteCatalog();
-  private readonly renderer = new PixiRoomRenderer(this.catalog);
+  private readonly renderer = new PixiRoomRenderer(this.catalog, { immutableLayouts: true });
   private readonly listeners = new Set<EngineListener>();
   private history: LayoutDocument[] = [];
   private future: LayoutDocument[] = [];

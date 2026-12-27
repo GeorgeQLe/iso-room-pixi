@@ -61,7 +61,7 @@ function edit(next: LayoutDocument, command: EditCommand): LayoutDocument {
       const targets = new Set(command.tiles.map((tile) => `${tile.x},${tile.y}`));
       floor.tiles = command.remove
         ? floor.tiles.filter((tile) => !targets.has(`${tile.x},${tile.y}`))
-        : uniqueTiles([...floor.tiles, ...command.tiles]);
+        : uniqueTiles([...floor.tiles, ...structuredClone(command.tiles)]);
       break;
     }
     case "wall.add": next.walls.push(structuredClone(command.wall)); break;
