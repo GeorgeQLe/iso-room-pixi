@@ -18,8 +18,23 @@ export type EditCommand =
 
 const uniqueTiles = (tiles: Tile[]) => [...new Map(tiles.map((tile) => [`${tile.x},${tile.y}`, tile])).values()];
 
+/** Applies a command to a copy of the layout; the result shares nothing with the input. */
 export function applyCommand(layout: LayoutDocument, command: EditCommand): LayoutDocument {
-  const next = structuredClone(layout);
+  return edit(structuredClone(layout), command);
+}
+
+/**
+ * Like `applyCommand`, but object edits reuse the input's floors, walls and catalog,
+ * so the renderer can see that they did not change. For the engine, which never
+ * edits a layout in place.
+ */
+export function applyCommandSharing(layout: LayoutDocument, command: EditCommand): LayoutDocument {
+  return command.type.startsWith("entity.")
+    ? edit({ ...layout, entities: structuredClone(layout.entities) }, command)
+    : applyCommand(layout, command);
+}
+
+function edit(next: LayoutDocument, command: EditCommand): LayoutDocument {
   switch (command.type) {
     case "entity.add": next.entities.push(structuredClone(command.entity)); break;
     case "entity.remove": next.entities = next.entities.filter((item) => !command.ids.includes(item.id)); break;
