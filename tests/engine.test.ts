@@ -1,7 +1,7 @@
 import type { GridPoint, LayoutDocument } from "iso-room-schema";
 import { describe, expect, it } from "vitest";
-import { AnimatedSprite, Assets, Container, Texture } from "pixi.js";
-import { IsoRoomPixiEngine, createEmptyLayout, findPath, gridToScreen, screenToGrid } from "../packages/engine/src/index.js";
+import { AnimatedSprite, Assets, Container, Graphics, Texture } from "pixi.js";
+import { IsoRoomPixiEngine, PixiRoomRenderer, applyCommand, createEmptyLayout, findPath, gridToScreen, screenToGrid } from "../packages/engine/src/index.js";
 
 describe("Pixi engine behavior", () => {
   it("projects and picks tiles deterministically", () => {
@@ -131,6 +131,115 @@ describe("Pixi engine behavior", () => {
     expect(surfaces.world.position).toMatchObject({ x: 15, y: -4 });
     expect(surfaces.world.scale).toMatchObject({ x: 2, y: 2 });
     expect(surfaces.consumerLayer.parent).toBe(surfaces.world);
+  });
+
+  it("redraws in-place edits when using the renderer directly", () => {
+    const layout = createEmptyLayout(2, 2);
+    const renderer = new PixiRoomRenderer();
+    const { staticLayer } = renderer.getSurfaces();
+    renderer.render(layout);
+    expect(staticLayer.children).toHaveLength(4);
+    layout.floors[0]!.tiles.pop();
+    renderer.render(layout);
+    expect(staticLayer.children).toHaveLength(3);
+    layout.walls.push({ id: "test", roomId: "room.main", tile: { x: 0, y: 0 }, direction: "north" });
+    renderer.rerender(new Set(), []);
+    expect(staticLayer.children.some((child) => child.label === "wall:test")).toBe(true);
+  });
+
+  it("keeps painted tiles independent of the command across edits and undo", () => {
+    const engine = new IsoRoomPixiEngine(createEmptyLayout(2, 2));
+    const tile = { x: 1, y: 1 };
+    engine.execute({ type: "floor.paint", floorId: "floor.main", tiles: [tile] });
+    const painted = engine.exportJSON();
+    engine.execute({ type: "entity.remove", ids: [] });
+    tile.x = 9;
+    expect(engine.exportJSON()).toBe(painted);
+    expect(engine.undo()).toBe(true);
+    expect(engine.exportJSON()).toBe(painted);
+  });
+
+  it("redraws floors and walls only when they change", () => {
+    const layout = createEmptyLayout(3, 3);
+    layout.entities.push({
+      id: "crate", name: "Crate", assetId: "procedural.crate", roomId: "room.main",
+      position: { x: 0, y: 0 }, footprint: { width: 1, height: 1 }, rotation: 0,
+      elevation: 0, collision: false,
+    });
+    const engine = new IsoRoomPixiEngine(layout); engine.registerCatalog(layout.assets);
+    const { staticLayer } = engine.getRendererSurfaces();
+    engine.select(["crate"]);
+    const tiles = [...staticLayer.children];
+    expect(tiles).toHaveLength(9);
+
+    engine.execute({ type: "entity.move", ids: ["crate"], delta: { x: 1, y: 0 } });
+    engine.undo(); engine.redo(); engine.queryPath({ x: 0, y: 0 }, { x: 2, y: 2 });
+    expect(staticLayer.children.every((child, index) => child === tiles[index])).toBe(true);
+
+    engine.execute({ type: "wall.add", wall: { id: "wall", roomId: "room.main", tile: { x: 0, y: 0 }, direction: "north" } });
+    expect(staticLayer.children).toHaveLength(10);
+    engine.undo();
+    expect(staticLayer.children).toHaveLength(9);
+    engine.execute({ type: "floor.paint", floorId: "floor.main", tiles: [{ x: 2, y: 2 }], remove: true });
+    expect(staticLayer.children).toHaveLength(8);
+    engine.setRenderPolicy({ floors: false });
+    expect(staticLayer.children).toHaveLength(0);
+  });
+
+  it("destroys the graphics it replaces", () => {
+    const engine = new IsoRoomPixiEngine(createEmptyLayout(2, 2));
+    const { staticLayer } = engine.getRendererSurfaces();
+    engine.select([]);
+    const tiles = staticLayer.children.filter((child) => child instanceof Graphics);
+    expect(tiles).toHaveLength(4);
+    engine.execute({ type: "room.resize", width: 3, height: 3 });
+    expect(tiles.every((tile) => tile.destroyed)).toBe(true);
+  });
+
+  it("destroys catalog sprites it replaces but not objects from entityRenderer", () => {
+    const layout = createEmptyLayout(2, 2);
+    layout.assets.push({
+      id: "sprite.animated", name: "Animated", kind: "sprite", footprint: { width: 1, height: 1 },
+      extensions: { "pixi.iso-room": { frames: ["missing-1", "missing-2"] } },
+    });
+    layout.entities.push({
+      id: "animated", name: "Animated", assetId: "sprite.animated", roomId: "room.main",
+      position: { x: 0, y: 0 }, footprint: { width: 1, height: 1 }, rotation: 0, elevation: 0, collision: false,
+    });
+    const engine = new IsoRoomPixiEngine(layout); engine.registerCatalog(layout.assets);
+    const { entityLayer } = engine.getRendererSurfaces();
+    engine.select([]);
+    const sprite = entityLayer.children[0]!.children[0]!;
+    expect(sprite).toBeInstanceOf(AnimatedSprite);
+    const own = new Container();
+    engine.setRenderPolicy({ entityRenderer: () => own });
+    expect(sprite.destroyed).toBe(true);
+    engine.select([]);
+    expect(own.destroyed).toBe(false);
+    expect(entityLayer.children[0]!.children[0]).toBe(own);
+  });
+
+  it("returns a layout from applyCommand that shares nothing with its input", () => {
+    const layout = createEmptyLayout(2, 2);
+    const next = applyCommand(layout, { type: "entity.remove", ids: [] });
+    next.floors[0]!.tiles.length = 0; next.assets.length = 0;
+    expect(layout.floors[0]!.tiles).toHaveLength(4);
+    expect(layout.assets).not.toHaveLength(0);
+  });
+
+  it("keeps undo history intact across edits", () => {
+    const engine = new IsoRoomPixiEngine(createEmptyLayout(3, 3));
+    const states = [engine.exportJSON()];
+    const edits = [
+      { type: "entity.add", entity: { id: "a", name: "A", assetId: "procedural.crate", roomId: "room.main", position: { x: 0, y: 0 }, footprint: { width: 1, height: 1 }, rotation: 0, elevation: 0, collision: true } },
+      { type: "entity.move", ids: ["a"], delta: { x: 1, y: 1 } },
+      { type: "entity.rotate", ids: ["a"] },
+      { type: "floor.paint", floorId: "floor.main", tiles: [{ x: 2, y: 0 }], remove: true },
+      { type: "entity.duplicate", ids: ["a"] },
+    ] as const;
+    for (const command of edits) { engine.execute(structuredClone(command) as never); states.push(engine.exportJSON()); }
+    for (const state of states.slice(0, -1).reverse()) { engine.undo(); expect(engine.exportJSON()).toBe(state); }
+    for (const state of states.slice(1)) { engine.redo(); expect(engine.exportJSON()).toBe(state); }
   });
 
   it("finds the same routes as an A* that sorts its whole open set", () => {

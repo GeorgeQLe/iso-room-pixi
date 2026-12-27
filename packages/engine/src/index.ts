@@ -1,4 +1,4 @@
-export * from "./commands.js";
+export { applyCommand, type EditCommand } from "./commands.js";
 export * from "./catalog.js";
 export * from "./engine.js";
 export * from "./layout.js";

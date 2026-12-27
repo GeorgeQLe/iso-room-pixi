@@ -68,11 +68,17 @@ export class PixiRoomRenderer {
   private camera = { x: 0, y: 0, zoom: 1 };
   private policy: PixiRenderPolicy = { ...DEFAULT_PIXI_RENDER_POLICY };
   private managedStatic: Container[] = [];
+  private staticInputs: readonly unknown[] = [];
   private managedEntities: Container[] = [];
+  private catalogDisplays: Container[] = [];
   private managedOverlays: Container[] = [];
   private mounted = false;
 
-  constructor(private readonly catalog: PixiSpriteCatalog = new PixiSpriteCatalog()) {
+  /** Opt in to static layer reuse only if floor, wall and opening arrays are immutable. */
+  constructor(
+    private readonly catalog: PixiSpriteCatalog = new PixiSpriteCatalog(),
+    private readonly options: { readonly immutableLayouts?: boolean } = {},
+  ) {
     this.world.addChild(this.staticLayer, this.entityLayer, this.overlayLayer, this.consumerLayer);
     this.app.stage.addChild(this.world);
     this.entityLayer.sortableChildren = true;
@@ -93,11 +99,20 @@ export class PixiRoomRenderer {
 
   render(layout: LayoutDocument, selection: ReadonlySet<string> = new Set(), route: GridPoint[] = []): void {
     this.layout = layout;
-    this.removeManaged(this.managedStatic);
+    // An animated sprite stays on Pixi's ticker until destroyed. Objects from `entityRenderer` belong to the caller.
+    for (const display of this.catalogDisplays) if (!display.destroyed) display.destroy();
+    this.catalogDisplays = [];
     this.removeManaged(this.managedEntities);
     this.removeManaged(this.managedOverlays);
     const projection = { tileWidth: layout.grid.tileWidth, tileHeight: layout.grid.tileHeight };
-    if (this.policy.floors) {
+    // Selections, routes and entity edits keep these references, so tiles and walls are only rebuilt when they change.
+    const staticInputs = [
+      layout.floors, layout.walls, layout.openings, layout.grid.tileWidth, layout.grid.tileHeight,
+      this.policy.floors, this.policy.walls,
+    ];
+    const staticChanged = !this.options.immutableLayouts || staticInputs.some((input, index) => input !== this.staticInputs[index]);
+    if (staticChanged) { this.removeManaged(this.managedStatic); this.staticInputs = staticInputs; }
+    if (staticChanged && this.policy.floors) {
       for (const floor of layout.floors) for (const tile of floor.tiles) {
         const screen = gridToScreen(tile, projection);
         const diamond = new Graphics()
@@ -113,7 +128,8 @@ export class PixiRoomRenderer {
         this.addManaged(this.staticLayer, this.managedStatic, diamond);
       }
     }
-    if (this.policy.walls) {
+    if (staticChanged && this.policy.walls) {
+      const openWalls = new Set(layout.openings.map((opening) => opening.wallId));
       for (const wall of layout.walls) {
         const screen = gridToScreen(wall.tile, projection);
         const northSouth = wall.direction === "north" || wall.direction === "south";
@@ -121,7 +137,7 @@ export class PixiRoomRenderer {
         const wallGraphic = new Graphics()
           .moveTo(screen.x, screen.y)
           .lineTo(screen.x + x, screen.y - layout.grid.tileHeight / 2)
-          .stroke({ color: layout.openings.some((opening) => opening.wallId === wall.id) ? 0x51d6ca : 0xdde5ed, width: 8 });
+          .stroke({ color: openWalls.has(wall.id) ? 0x51d6ca : 0xdde5ed, width: 8 });
         wallGraphic.label = `wall:${wall.id}`;
         this.addManaged(this.staticLayer, this.managedStatic, wallGraphic);
       }
@@ -141,6 +157,7 @@ export class PixiRoomRenderer {
           ? this.catalog.createDisplayObject(entity.assetId)
           : replacement;
         if (displayObject === null) continue;
+        if (replacement === undefined) this.catalogDisplays.push(displayObject);
         const container = new Container();
         container.label = entity.id;
         container.zIndex = painterDepth(entity.position, entity.elevation);
@@ -206,7 +223,11 @@ export class PixiRoomRenderer {
   }
 
   private removeManaged(collection: Container[]): void {
-    for (const child of collection) child.removeFromParent();
+    for (const child of collection) {
+      child.removeFromParent();
+      // Pixi keeps a Graphics' GPU geometry until it is destroyed.
+      if (child instanceof Graphics) child.destroy();
+    }
     collection.length = 0;
   }
 

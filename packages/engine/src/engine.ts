@@ -2,7 +2,7 @@ import {
   parseLayout, serializeCanonical, validateLayout,
   type AssetDefinition, type GridPoint, type LayoutDocument, type ValidationResult,
 } from "iso-room-schema";
-import { applyCommand, type EditCommand } from "./commands.js";
+import { applyCommandSharing, type EditCommand } from "./commands.js";
 import { createEmptyLayout } from "./layout.js";
 import { findPath } from "./navigation.js";
 import { gridToScreen, screenToGrid, type ProjectionOptions, type ScreenPoint } from "./projection.js";
@@ -30,7 +30,7 @@ export interface CreateEngineOptions extends PixiRendererOptions {
 export class IsoRoomPixiEngine {
   private layout: LayoutDocument;
   private readonly catalog = new PixiSpriteCatalog();
-  private readonly renderer = new PixiRoomRenderer(this.catalog);
+  private readonly renderer = new PixiRoomRenderer(this.catalog, { immutableLayouts: true });
   private readonly listeners = new Set<EngineListener>();
   private history: LayoutDocument[] = [];
   private future: LayoutDocument[] = [];
@@ -63,19 +63,19 @@ export class IsoRoomPixiEngine {
   exportJSON(): string { return serializeCanonical(this.layout); }
   execute(command: EditCommand): ValidationResult {
     if (this.mode !== "build") throw new Error("Editing commands are disabled in play mode");
-    this.history.push(this.getLayout()); this.future = [];
-    this.layout = applyCommand(this.layout, command);
+    this.history.push(this.layout); this.future = [];
+    this.layout = applyCommandSharing(this.layout, command);
     this.reconcileSelection();
     const result = this.validate(); this.render(); this.emit({ type: "layout", layout: this.getLayout() });
     return result;
   }
   undo(): boolean {
     const previous = this.history.pop(); if (!previous) return false;
-    this.future.push(this.getLayout()); this.layout = previous; this.reconcileSelection(); this.render(); this.emit({ type: "layout", layout: this.getLayout() }); return true;
+    this.future.push(this.layout); this.layout = previous; this.reconcileSelection(); this.render(); this.emit({ type: "layout", layout: this.getLayout() }); return true;
   }
   redo(): boolean {
     const next = this.future.pop(); if (!next) return false;
-    this.history.push(this.getLayout()); this.layout = next; this.reconcileSelection(); this.render(); this.emit({ type: "layout", layout: this.getLayout() }); return true;
+    this.history.push(this.layout); this.layout = next; this.reconcileSelection(); this.render(); this.emit({ type: "layout", layout: this.getLayout() }); return true;
   }
   canUndo(): boolean { return this.history.length > 0; }
   canRedo(): boolean { return this.future.length > 0; }
